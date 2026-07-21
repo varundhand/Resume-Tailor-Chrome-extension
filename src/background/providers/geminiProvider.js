@@ -21,8 +21,10 @@ export const geminiProvider = {
         // Same reasoning as anthropicProvider.js: a JSON-encoded full
         // resume can run past the SDK's low default output cap, and a
         // truncated response makes JSON.parse below throw "Unexpected end
-        // of JSON input" with no indication why.
-        maxOutputTokens: 16000,
+        // of JSON input" with no indication why. gemini-2.5-flash/pro (see
+        // modelCatalog.js) both support up to 65,536 output tokens; staying
+        // safely under that ceiling rather than requesting the exact max.
+        maxOutputTokens: 32000,
       },
     });
 

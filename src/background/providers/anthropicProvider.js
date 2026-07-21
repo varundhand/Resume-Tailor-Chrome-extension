@@ -20,14 +20,19 @@ export const anthropicProvider = {
 
     console.log("[resume-tailor] anthropicProvider: sending request", { model, currentTexLength: currentTex.length });
 
-    const response = await client.messages.create({
+    // A full resume + explanation, JSON-encoded (every LaTeX backslash
+    // becomes \\, roughly doubling their token cost), can genuinely need
+    // tens of thousands of output tokens for a dense resume — 16000 was
+    // still cutting real responses off mid-document (confirmed via a
+    // logged stop_reason of "max_tokens"). 64000 is safe across both
+    // catalog models (claude-haiku-4-5 caps at 64K output; claude-sonnet-5
+    // allows up to 128K) — but a non-streaming request at this size risks
+    // an SDK HTTP timeout, so this uses .stream() + .finalMessage()
+    // instead of .create(), per Anthropic's own guidance to stream once
+    // max_tokens exceeds ~16K.
+    const stream = client.messages.stream({
       model,
-      // A full resume + explanation, JSON-encoded (every LaTeX backslash
-      // becomes \\, roughly doubling their token cost), can run well past
-      // a few thousand tokens — 8000 was cutting some responses off
-      // mid-document, and a truncated JSON string makes JSON.parse below
-      // throw "Unexpected end of JSON input" with no indication why.
-      max_tokens: 16000,
+      max_tokens: 64000,
       system: SYSTEM_PROMPT,
       output_config: {
         format: { type: "json_schema", schema: TAILOR_RESULT_SCHEMA },
@@ -39,6 +44,7 @@ export const anthropicProvider = {
         },
       ],
     });
+    const response = await stream.finalMessage();
 
     console.log("[resume-tailor] anthropicProvider: response received", {
       stopReason: response.stop_reason,
