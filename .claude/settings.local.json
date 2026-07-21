@@ -1,0 +1,29 @@
+{
+  "permissions": {
+    "allow": [
+      "Skill(claude-api)",
+      "Edit",
+      "Write",
+      "Replace",
+      "Bash(grep -no \"createPreloadedFile[^;]\\\\{0,200\\\\}\\\\|XMLHttpRequest[^;]\\\\{0,150\\\\}\\\\|importScripts[^;]\\\\{0,150\\\\}\\\\|memoryInitializerRequest[^;]\\\\{0,150\\\\}\\\\|fetch\\([^\\)]*\\)\" \"/Users/varundhand/Desktop/Browser Extensions/resume-automation/public/vendor/swiftlatex/swiftlatexpdftex.js\")",
+      "Bash(grep -no '\\\\.fmt[^a-zA-Z][^;]\\\\{0,150\\\\}' \"/Users/varundhand/Desktop/Browser Extensions/resume-automation/public/vendor/swiftlatex/swiftlatexpdftex.js\")",
+      "Bash(grep -bo 'self\\\\.onmessage.\\\\{0,600\\\\}' \"/Users/varundhand/Desktop/Browser Extensions/resume-automation/public/vendor/swiftlatex/swiftlatexpdftex.js\")",
+      "Bash(grep -bo 'compilelatex.\\\\{0,400\\\\}' \"/Users/varundhand/Desktop/Browser Extensions/resume-automation/public/vendor/swiftlatex/swiftlatexpdftex.js\")",
+      "Bash(grep -bo 'onmessage=.\\\\{0,400\\\\}' \"/Users/varundhand/Desktop/Browser Extensions/resume-automation/public/vendor/swiftlatex/swiftlatexpdftex.js\")",
+      "Bash(node run.js)",
+      "Bash(curl -s --max-time 15 -o /tmp/pdflatex_ini_test -w \"http_code:%{http_code} size:%{size_download}\\\\n\" \"https://texlive2.swiftlatex.com/pdftex/pdflatex.ini\" -A \"Mozilla/5.0\")",
+      "Read(//tmp/**)",
+      "Bash(npm run *)",
+      "Bash(pkill -f \"http.server 8934\")",
+      "WebSearch",
+      "Bash(curl *)",
+      "Bash(kpsewhich --version)",
+      "Bash(kpsewhich -var-value TEXMFDIST)",
+      "WebFetch(domain:texlyre.github.io)",
+      "WebFetch(domain:github.com)",
+      "Bash(python3 -c ' *)",
+      "Bash(npx vitest *)"
+    ],
+    "ask": []
+  }
+}
