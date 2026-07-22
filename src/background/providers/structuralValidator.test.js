@@ -65,6 +65,33 @@ describe("validateStructure", () => {
     expect(result.issues.some((i) => i.includes("Section label sequence changed"))).toBe(true);
   });
 
+  it("correctly reads a styled section title with nested braces (e.g. \\color{}), instead of truncating at the nested command's own closing brace", () => {
+    // Real bug this reproduces: \section{\LARGE \color{myblue}{Experience}}
+    // has a nested group from \color{myblue}. A naive \{([^}]*)\} regex
+    // stops at THAT group's closing brace, capturing the same truncated
+    // "\LARGE \color{myblue" garbage for every section regardless of its
+    // real title — useless as a check, and it flagged any two resumes
+    // using this common styling pattern as structurally different even
+    // when the actual titles were untouched.
+    const styled = BASE_TEX
+      .replace("\\section{Experience}", "\\section{\\LARGE \\color{myblue}{Experience}}")
+      .replace("\\section{Education}", "\\section{\\LARGE \\color{myblue}{Education}}");
+    const result = validateStructure(styled, styled);
+    expect(result.passed).toBe(true);
+    expect(result.issues).toEqual([]);
+  });
+
+  it("still catches a real title change inside a styled, nested-brace section heading", () => {
+    const styled = BASE_TEX.replace("\\section{Education}", "\\section{\\LARGE \\color{myblue}{Education}}");
+    const renamed = styled.replace(
+      "\\section{\\LARGE \\color{myblue}{Education}}",
+      "\\section{\\LARGE \\color{myblue}{Academic Background}}",
+    );
+    const result = validateStructure(styled, renamed);
+    expect(result.passed).toBe(false);
+    expect(result.issues.some((i) => i.includes("Section label sequence changed"))).toBe(true);
+  });
+
   it("fails when an environment is not closed (begin/end drift)", () => {
     const output = BASE_TEX.replace("\\end{itemize}\n", "");
     const result = validateStructure(BASE_TEX, output);

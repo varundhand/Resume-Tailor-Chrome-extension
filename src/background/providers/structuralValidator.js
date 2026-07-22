@@ -13,7 +13,50 @@ const PROTECTED_COMMAND_NAMES = ["documentclass", "usepackage", "newcommand", "r
 const PROTECTED_COMMAND_START_RE = new RegExp(`\\\\(?:${PROTECTED_COMMAND_NAMES.join("|")})\\b`, "g");
 
 const ENV_RE = /\\(begin|end)\{([^}]+)\}/g;
-const SECTION_RE = /\\section\*?\{([^}]*)\}/g;
+const SECTION_START_RE = /\\section\*?\{/g;
+
+/**
+ * Extracts every \section{...}/\section*{...} title, brace-depth aware.
+ *
+ * Real bug this fixes: a naive `\{([^}]*)\}` regex stops at the FIRST `}`
+ * it finds — but a styled section heading like
+ * `\section{\LARGE \color{myblue}{Experience}}` has a nested group
+ * (`\color{myblue}`) that closes before the real title does. The naive
+ * regex captured "\LARGE \color{myblue" — the same truncated garbage for
+ * every section regardless of its actual title — which is both useless as
+ * a check (it can't tell "Experience" from "Education") and produces false
+ * rejections on any trivial reformatting of that garbage prefix.
+ *
+ * @param {string} tex
+ * @returns {string[]}
+ */
+function extractSectionLabels(tex) {
+  const labels = [];
+  SECTION_START_RE.lastIndex = 0;
+  let match;
+  while ((match = SECTION_START_RE.exec(tex)) !== null) {
+    const openBraceIndex = match.index + match[0].length - 1;
+    let depth = 0;
+    let i = openBraceIndex;
+    for (; i < tex.length; i++) {
+      if (tex[i] === "{") depth++;
+      else if (tex[i] === "}") {
+        depth--;
+        if (depth === 0) {
+          i++;
+          break;
+        }
+      }
+    }
+    labels.push(
+      tex
+        .slice(openBraceIndex + 1, i - 1)
+        .replace(/\s+/g, " ")
+        .trim(),
+    );
+  }
+  return labels;
+}
 
 /**
  * Extracts every protected-command invocation from tex as a normalized,
@@ -158,13 +201,7 @@ function extractSkeleton(tex) {
     envSequence.push(`${match[1]}:${match[2]}`);
   }
 
-  const sectionLabels = [];
-  const sectionRe = new RegExp(SECTION_RE);
-  while ((match = sectionRe.exec(tex)) !== null) {
-    sectionLabels.push(match[1].trim());
-  }
-
-  return { protectedCommands: extractProtectedCommands(tex), envSequence, sectionLabels };
+  return { protectedCommands: extractProtectedCommands(tex), envSequence, sectionLabels: extractSectionLabels(tex) };
 }
 
 /**
