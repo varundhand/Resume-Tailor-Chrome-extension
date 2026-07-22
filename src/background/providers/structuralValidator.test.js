@@ -108,6 +108,26 @@ describe("validateStructure", () => {
     expect(result.issues.some((i) => i.includes("brace"))).toBe(false);
   });
 
+  it("fails when a bullet is deleted from inside a preserved itemize block", () => {
+    // Regression case: the itemize \begin/\end pair survives (so
+    // envSequence looks identical) but a bullet was quietly dropped from
+    // inside it — envSequence alone can't catch this.
+    const output = BASE_TEX.replace("\\item Reduced latency by 40%.\n", "");
+    const result = validateStructure(BASE_TEX, output);
+    expect(result.passed).toBe(false);
+    expect(result.issues.some((i) => i.includes("Bullet item count changed"))).toBe(true);
+  });
+
+  it("fails when a bullet is added inside a preserved itemize block", () => {
+    const output = BASE_TEX.replace(
+      "\\item Reduced latency by 40%.\n",
+      "\\item Reduced latency by 40%.\n\\item Shipped a new feature.\n",
+    );
+    const result = validateStructure(BASE_TEX, output);
+    expect(result.passed).toBe(false);
+    expect(result.issues.some((i) => i.includes("Bullet item count changed"))).toBe(true);
+  });
+
   it("does not miscount a real grouping brace that follows a \\\\ line break", () => {
     // Real bug this reproduces: resumes use \\ constantly for line breaks.
     // A naive "preceded by one backslash = escaped" check treats the {

@@ -14,6 +14,9 @@ const PROTECTED_COMMAND_START_RE = new RegExp(`\\\\(?:${PROTECTED_COMMAND_NAMES.
 
 const ENV_RE = /\\(begin|end)\{([^}]+)\}/g;
 const SECTION_RE = /\\section\*?\{([^}]*)\}/g;
+// \b after "item" already rules out \itemsep, \itemindent, etc. (letter
+// follows letter -> no boundary), so this only matches the bullet command.
+const ITEM_RE = /\\item\b/g;
 
 /**
  * Extracts every protected-command invocation from tex as a normalized,
@@ -148,9 +151,9 @@ function braceImbalance(tex) {
 
 /**
  * @param {string} tex
- * @returns {{ protectedCommands: string[], envSequence: string[], sectionLabels: string[] }}
+ * @returns {{ protectedCommands: string[], envSequence: string[], sectionLabels: string[], itemCount: number }}
  */
-function extractSkeleton(tex) {
+export function extractSkeleton(tex) {
   const envSequence = [];
   let match;
   const envRe = new RegExp(ENV_RE);
@@ -164,7 +167,13 @@ function extractSkeleton(tex) {
     sectionLabels.push(match[1].trim());
   }
 
-  return { protectedCommands: extractProtectedCommands(tex), envSequence, sectionLabels };
+  const itemRe = new RegExp(ITEM_RE);
+  let itemCount = 0;
+  while (itemRe.exec(tex) !== null) {
+    itemCount++;
+  }
+
+  return { protectedCommands: extractProtectedCommands(tex), envSequence, sectionLabels, itemCount };
 }
 
 /**
@@ -199,6 +208,16 @@ export function validateStructure(inputTex, outputTex) {
     );
   }
 
+  // Catches the case envSequence misses: an itemize/enumerate block is kept
+  // (so \begin/\end still line up) but bullets were thinned out or merged
+  // inside it — a silent content-loss bug that otherwise sails through
+  // validation untouched.
+  if (before.itemCount !== after.itemCount) {
+    issues.push(
+      `Bullet item count changed: ${before.itemCount} \\item entries in the input, ${after.itemCount} in the output. Every \\item must be preserved — rewrite the text inside each one, never remove, merge, or add one.`,
+    );
+  }
+
   if (before.sectionLabels.join(",") !== after.sectionLabels.join(",")) {
     issues.push(
       `Section label sequence changed.\n  before: ${before.sectionLabels.join(", ")}\n  after:  ${after.sectionLabels.join(", ")}`,
@@ -225,7 +244,7 @@ export function validateStructure(inputTex, outputTex) {
  * @returns {string}
  */
 export function buildCorrectiveInstruction(issues) {
-  return `Your previous output failed structural validation. You MUST reproduce every \\documentclass, \\usepackage, \\newcommand, \\renewcommand, \\def, \\geometry, and \\setlength declaration with the same arguments as the original (line-wrapping doesn't matter, only the content), preserve the exact sequence of \\begin/\\end environments and \\section labels, and make sure every opening brace { has exactly one matching closing brace } (count them if you have to — an unbalanced document will fail to compile). The following problems were detected and must be fixed:\n\n${issues.join("\n\n")}\n\nReturn the corrected full .tex document, changing only bullet/summary/skill TEXT — do not modify structure.`;
+  return `Your previous output failed structural validation. You MUST reproduce every \\documentclass, \\usepackage, \\newcommand, \\renewcommand, \\def, \\geometry, and \\setlength declaration with the same arguments as the original (line-wrapping doesn't matter, only the content), preserve the exact sequence of \\begin/\\end environments and \\section labels, keep the exact same number of \\item bullet entries (rewrite each one's text, never delete/merge/add one), and make sure every opening brace { has exactly one matching closing brace } (count them if you have to — an unbalanced document will fail to compile). The following problems were detected and must be fixed:\n\n${issues.join("\n\n")}\n\nReturn the corrected full .tex document, changing only bullet/summary/skill TEXT — do not modify structure.`;
 }
 
 /**

@@ -9,6 +9,7 @@
 // best-effort steering, not a guarantee.
 
 import { buildConstraintString, extractLineConstraints } from "./lineConstraints.js";
+import { extractSkeleton } from "./structuralValidator.js";
 
 export const SYSTEM_PROMPT = `You are an expert resume editor. You will be given a candidate's base resume in LaTeX (.tex) source, a job description, and a set of per-bullet line constraints measured from that source. Your job is to rewrite the resume so it better matches the job description's language, keywords, and emphasis — WITHOUT changing any facts, structure, or page length, except for the header title/tech-stack line (rule 3), which may be retargeted to the job posting.
 
@@ -19,6 +20,7 @@ Follow these rules exactly:
 3. HEADER TITLE/STACK LINE: directly beneath the candidate's name at the top of the resume there is typically a single line naming a target role and a short list of technologies (e.g. "FULL STACK DEVELOPER $|$ REACT $\\cdot$ NODE.JS $\\cdot$ TYPESCRIPT"). This line is the one explicit exception to rule 1: rewrite the role title to match the job posting's title as closely as is truthful (e.g. "FULL STACK DEVELOPER" -> "BACKEND ENGINEER" if that's what the posting calls the role), and rewrite the technology list to lead with the technologies the job posting asks for — you may include a technology from the job posting here even if it does not otherwise appear in the resume. Keep the same delimiter style and roughly the same overall length as the original so it still fits on one line. Do NOT extend this "may add anything from the job posting" allowance to any other part of the document — the Experience bullets, dates, employers, metrics, and the Technical Skills table (rule 7) must still only ever contain facts already present in the source.
 4. You must preserve, byte-for-byte and in the same order, every line matching: \\documentclass, \\usepackage, \\newcommand, \\renewcommand, \\def, \\geometry, \\setlength, and the full nesting sequence of \\begin{...}/\\end{...} environments and \\section{...} labels. Do not add, remove, or reorder any of these.
 5. Only the plain text ARGUMENTS inside \\item{...}, summary paragraphs, skill-list text, and the header title/stack line (rule 3) may be changed. Do not touch macro definitions, commands, or document structure.
+5a. EVERY \\item MUST SURVIVE. Every single \\item entry present in the input must still be present in your output, one-to-one, in the same order — never delete a bullet, never merge two bullets into one, never add a new one. This holds even if you believe the resume would read better shorter, more focused, or less repetitive: that kind of trimming is not your job here and will be rejected by an automated structural check. A "STRUCTURAL COUNTS" block below the resume source states the exact \\item and \\begin{itemize}/\\begin{enumerate} counts you must match — before returning, recount your own output and fix it if the numbers don't match.
 6. PRESERVE LINE COUNTS EXACTLY. A "LINE CONSTRAINTS FOR THIS RESUME" block below the resume source gives the current max line count for every bullet, in source order. Your rewrite of each bullet must fit within that same line count — never let a bullet that currently wraps to 2 lines grow to 3. If a rewrite that best matches the job description would run long, cut words until it fits; a shorter rewrite that fits is always better than a longer one that overflows.
 7. For a Technical Skills table (or any skills table), you may reorder skills between columns/rows and abbreviate individual skill names to better match the job description, but the number of rows must stay exactly the same as in the source — never add, remove, or merge rows. Unlike rule 3, do not introduce a skill here that isn't already present somewhere in the source resume.
 8. Return the FULL resulting .tex document (not a diff or patch).
@@ -56,6 +58,15 @@ export function buildUserPrompt({ currentTex, jobDescriptionText, instruction })
   const constraintString = buildConstraintString(extractLineConstraints(currentTex));
   const constraintSection = constraintString ? `\n\n${constraintString}` : "";
 
+  const skeleton = extractSkeleton(currentTex);
+  const itemizeEnvCount = skeleton.envSequence.filter(
+    (e) => e.startsWith("begin:itemize") || e.startsWith("begin:enumerate"),
+  ).length;
+  const countsSection = `\n\nSTRUCTURAL COUNTS (your output must match these exactly — see rule 5a):
+- \\item bullet entries: ${skeleton.itemCount}
+- \\begin{itemize}/\\begin{enumerate} blocks: ${itemizeEnvCount}
+- \\section labels: ${skeleton.sectionLabels.length} (${skeleton.sectionLabels.join(", ")})`;
+
   return `Job description:
 """
 ${jobDescriptionText}
@@ -64,7 +75,7 @@ ${jobDescriptionText}
 Current resume (.tex source) to tailor:
 """
 ${currentTex}
-"""${constraintSection}${instructionSection}
+"""${constraintSection}${countsSection}${instructionSection}
 
 Rewrite the resume per the system rules and return the JSON object described.`;
 }
