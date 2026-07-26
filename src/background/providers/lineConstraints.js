@@ -7,8 +7,10 @@
 
 // ~95 chars/line is the rough capacity of a single-column bullet line at
 // 10pt in a 8.62in-wide text block (US Letter, ~1in margins) — the layout
-// this extension's bundled templates assume.
-const CHARS_PER_LINE = 95;
+// this extension's bundled templates assume. Exported so bulletExtractor.js
+// can give the same per-bullet length hint to its (separate) text-only
+// rewrite pass without duplicating the assumption.
+export const CHARS_PER_LINE = 95;
 
 const ITEMIZE_START_RE = /\\begin\{(itemize|enumerate)\}/;
 const ITEMIZE_END_RE = /\\end\{(itemize|enumerate)\}/;
@@ -19,11 +21,15 @@ const ITEM_START_RE = /^\s*\\item\b/;
  * and for turning a heading macro invocation into a readable label. Not a
  * real parser — strips comments, collapses common formatting/multi-arg
  * commands down to their argument text, and discards anything left over.
+ * Exported so bulletExtractor.js can label each bullet with its nearest
+ * preceding heading (e.g. "Teaching Assistant, Douglas College") using
+ * the SAME cleaning logic as the line-constraint section labels below,
+ * rather than a second, possibly-diverging implementation.
  *
  * @param {string} tex
  * @returns {string}
  */
-function visibleText(tex) {
+export function visibleText(tex) {
   return tex
     .replace(/(?<!\\)%.*$/gm, "") // line comments (not an escaped \%)
     .replace(/\\\\/g, ", ") // explicit LaTeX line breaks

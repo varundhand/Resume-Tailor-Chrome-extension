@@ -9,7 +9,16 @@
 // to change freely; structural commands and the section/environment
 // sequence are not.
 
-const PROTECTED_COMMAND_NAMES = ["documentclass", "usepackage", "newcommand", "renewcommand", "def", "geometry", "setlength"];
+const PROTECTED_COMMAND_NAMES = [
+  "documentclass",
+  "usepackage",
+  "newcommand",
+  "renewcommand",
+  "def",
+  "geometry",
+  "setlength",
+  "definecolor",
+];
 const PROTECTED_COMMAND_START_RE = new RegExp(`\\\\(?:${PROTECTED_COMMAND_NAMES.join("|")})\\b`, "g");
 
 const ENV_RE = /\\(begin|end)\{([^}]+)\}/g;
@@ -17,6 +26,44 @@ const SECTION_RE = /\\section\*?\{([^}]*)\}/g;
 // \b after "item" already rules out \itemsep, \itemindent, etc. (letter
 // follows letter -> no boundary), so this only matches the bullet command.
 const ITEM_RE = /\\item\b/g;
+
+/**
+ * Advances past whitespace AND `%...` comments, treating both as equally
+ * insignificant — which is exactly how TeX itself treats them: an
+ * unescaped `%` consumes the rest of its line, INCLUDING the line's own
+ * trailing newline, so "\usepackage\n%[ansinew]\n[utf8]\n{inputenc}" is
+ * semantically identical to "\usepackage[utf8]{inputenc}". A base resume
+ * with a commented-out alternative between a protected command and its
+ * arguments (a common, ordinary pattern) previously broke argument
+ * extraction the moment that comment was in the way — the command would
+ * be extracted with NO arguments at all, and any output that reproduced
+ * (or simply reflowed) the same declaration without that exact comment
+ * placement got flagged as "changed" even though nothing meaningful did.
+ *
+ * @param {string} tex
+ * @param {number} pos
+ * @returns {number}
+ */
+function skipInsignificant(tex, pos) {
+  let i = pos;
+  for (;;) {
+    const wsMatch = /^\s*/.exec(tex.slice(i));
+    i += wsMatch[0].length;
+
+    if (tex[i] !== "%") break;
+    let backslashes = 0;
+    let j = i - 1;
+    while (j >= 0 && tex[j] === "\\") {
+      backslashes++;
+      j--;
+    }
+    if (backslashes % 2 === 1) break; // escaped \%, a literal percent sign — not a comment
+
+    const nl = tex.indexOf("\n", i);
+    i = nl === -1 ? tex.length : nl + 1;
+  }
+  return i;
+}
 
 /**
  * Extracts every protected-command invocation from tex as a normalized,
@@ -58,8 +105,7 @@ function extractProtectedCommands(tex) {
     // Consume a run of whitespace-separated [..]/{..} argument groups
     // (and, for \def, bare #1#2 parameter text) immediately following.
     for (;;) {
-      const wsMatch = /^\s*/.exec(tex.slice(i));
-      const afterWs = i + wsMatch[0].length;
+      const afterWs = skipInsignificant(tex, i);
       const ch = tex[afterWs];
 
       if (ch === "[") {
@@ -130,7 +176,7 @@ function extractProtectedCommands(tex) {
  * @param {string} tex
  * @returns {number}
  */
-function braceImbalance(tex) {
+export function braceImbalance(tex) {
   let balance = 0;
   for (let i = 0; i < tex.length; i++) {
     const ch = tex[i];
@@ -147,6 +193,73 @@ function braceImbalance(tex) {
     balance += ch === "{" ? 1 : -1;
   }
   return balance;
+}
+
+/**
+ * Detects a grouping `{` that isn't immediately preceded by a `\command`
+ * name — a real, observed LLM failure mode where the model drops the
+ * leading backslash-plus-first-letter of a command it's echoing back,
+ * e.g. "\textbf{X}" -> "extbf{X}". braceImbalance() alone can't catch
+ * this: "extbf{X}" still has one perfectly matched `{`/`}` pair, so a
+ * brace-COUNT check passes even though the command name is now garbage
+ * that will either fail to compile or silently render as literal text.
+ * Every `{` in resume bullet/field text observed in practice is either
+ * escaped (`\{`, a literal brace character — not checked here, that's
+ * braceImbalance's job) or the opening brace of a `\command{...}`
+ * argument; a `{` matching neither is treated as suspect.
+ *
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function hasOrphanedBrace(text) {
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== "{") continue;
+
+    let backslashes = 0;
+    let j = i - 1;
+    while (j >= 0 && text[j] === "\\") {
+      backslashes++;
+      j--;
+    }
+    if (backslashes % 2 === 1) continue; // escaped literal brace character, not a grouping brace
+
+    let k = i - 1;
+    let letters = 0;
+    while (k >= 0 && /[a-zA-Z]/.test(text[k])) {
+      letters++;
+      k--;
+    }
+    if (letters === 0 || text[k] !== "\\") return true; // "{" with no "\command" immediately before it
+  }
+  return false;
+}
+
+// C0 control characters (0x00-0x1F). None of these can legitimately appear
+// in single-line resume field text extracted by this pipeline — every
+// extractor already collapses real source whitespace (including any
+// literal tabs/newlines) down to single spaces before this text is ever
+// sent to the LLM. A control character showing up in a CANDIDATE is a
+// reliable fingerprint of one specific failure mode: the model emitted a
+// LaTeX command as a raw, under-escaped single backslash (e.g. the 8
+// characters \, b, u, l, l, e, t) instead of properly doubling the
+// backslash for JSON ("\\bullet"). JSON.parse() then reads "\b" as the
+// JSON escape for a BACKSPACE character (not "backslash followed by the
+// letter b") and silently swallows it, leaving a literal backspace
+// character glued to "ullet" — this affects every command whose second
+// character is a JSON escape letter (b, f, n, r, t, u): "\bullet" ->
+// "<BS>ullet", "\textbf" -> "<TAB>extbf", "\noindent" -> "<LF>oindent",
+// etc. Unlike hasOrphanedBrace(), which only catches this via a brace
+// immediately after the garbled command, this catches ANY occurrence —
+// including math-mode delimiters like "$\cdot$" that never involve a
+// brace at all.
+const CONTROL_CHAR_RE = /[\x00-\x1f]/;
+
+/**
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function hasControlCharacterArtifact(text) {
+  return CONTROL_CHAR_RE.test(text);
 }
 
 /**
@@ -224,12 +337,23 @@ export function validateStructure(inputTex, outputTex) {
     );
   }
 
-  const imbalance = braceImbalance(outputTex);
-  if (imbalance !== 0) {
+  // Checked RELATIVE to the input's own balance, not against an absolute
+  // zero — some real-world resumes compile fine despite the base template
+  // itself not being perfectly brace-balanced by this scanner's count
+  // (e.g. spacing macros like \hfill{{...}} used in a way this "not a real
+  // LaTeX parser" heuristic can't fully account for). That's a property of
+  // the user's own unedited document, not something an edit introduced —
+  // rejecting on it would mean validateStructure(tex, tex) (literally no
+  // edit at all) fails, which can never be correct. What matters is
+  // whether OUR edit changed the balance from whatever it started at.
+  const inputImbalance = braceImbalance(inputTex);
+  const outputImbalance = braceImbalance(outputTex);
+  const delta = outputImbalance - inputImbalance;
+  if (delta !== 0) {
     issues.push(
-      imbalance > 0
-        ? `Output has ${imbalance} unclosed brace${imbalance === 1 ? "" : "s"} ({ without a matching }) — this will fail to compile with a "Runaway argument" error.`
-        : `Output has ${-imbalance} extra closing brace${imbalance === -1 ? "" : "s"} (} with no matching {) — this will fail to compile.`,
+      delta > 0
+        ? `Output has ${delta} more unclosed brace${delta === 1 ? "" : "s"} ({ without a matching }) than the input — this will fail to compile with a "Runaway argument" error.`
+        : `Output has ${-delta} more extra closing brace${delta === -1 ? "" : "s"} (} with no matching {) than the input — this will fail to compile.`,
     );
   }
 
@@ -244,7 +368,7 @@ export function validateStructure(inputTex, outputTex) {
  * @returns {string}
  */
 export function buildCorrectiveInstruction(issues) {
-  return `Your previous output failed structural validation. You MUST reproduce every \\documentclass, \\usepackage, \\newcommand, \\renewcommand, \\def, \\geometry, and \\setlength declaration with the same arguments as the original (line-wrapping doesn't matter, only the content), preserve the exact sequence of \\begin/\\end environments and \\section labels, keep the exact same number of \\item bullet entries (rewrite each one's text, never delete/merge/add one), and make sure every opening brace { has exactly one matching closing brace } (count them if you have to — an unbalanced document will fail to compile). The following problems were detected and must be fixed:\n\n${issues.join("\n\n")}\n\nReturn the corrected full .tex document, changing only bullet/summary/skill TEXT — do not modify structure.`;
+  return `Your previous output failed structural validation. You MUST reproduce every \\documentclass, \\usepackage, \\newcommand, \\renewcommand, \\def, \\geometry, \\setlength, and \\definecolor declaration with the same arguments as the original (line-wrapping doesn't matter, only the content), preserve the exact sequence of \\begin/\\end environments and \\section labels, keep the exact same number of \\item bullet entries (rewrite each one's text, never delete/merge/add one), and make sure every opening brace { has exactly one matching closing brace } (count them if you have to — an unbalanced document will fail to compile). The following problems were detected and must be fixed:\n\n${issues.join("\n\n")}\n\nReturn the corrected full .tex document, changing only bullet/summary/skill TEXT — do not modify structure.`;
 }
 
 /**
