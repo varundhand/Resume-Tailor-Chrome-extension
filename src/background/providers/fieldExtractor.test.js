@@ -440,17 +440,24 @@ describe("FIELDS_SYSTEM_PROMPT", () => {
 });
 
 describe("buildFieldsResultSchema", () => {
-  it("pins the skillRows array to exactly the given count via minItems/maxItems", () => {
-    // Same reasoning as bulletExtractor.js's buildBulletResultSchema() —
-    // this is what was causing the real "skill row count mismatch,
-    // falling back to full-document pass" failures: an unconstrained
-    // array schema doesn't actually guarantee the response covers every
-    // row the prompt asked for.
-    const schema = buildFieldsResultSchema(5);
-    expect(schema.properties.skillRows.minItems).toBe(5);
-    expect(schema.properties.skillRows.maxItems).toBe(5);
+  it("never sets maxItems, and minItems is only ever 0 or 1 — Anthropic's structured-output schema rejects anything else with a 400", () => {
+    // Regression case: an earlier version pinned minItems/maxItems on
+    // skillRows to the exact row count. Anthropic's structured-output
+    // schema subset doesn't support maxItems at all, and only supports
+    // minItems of 0 or 1 — for any resume with more than one skill row,
+    // that schema was invalid, and EVERY rewriteFields call was silently
+    // rejected with a 400 error, falling back to the full-document pass
+    // for the entire resume on every single request.
+    const manyRows = buildFieldsResultSchema(5);
+    expect(manyRows.properties.skillRows.minItems).toBe(1);
+    expect(manyRows.properties.skillRows.maxItems).toBeUndefined();
+
+    const noRows = buildFieldsResultSchema(0);
+    expect(noRows.properties.skillRows.minItems).toBe(0);
+    expect(noRows.properties.skillRows.maxItems).toBeUndefined();
+
     // header/summary stay plain, unconstrained strings — not arrays.
-    expect(schema.properties.header).toEqual({ type: "string" });
-    expect(schema.properties.summary).toEqual({ type: "string" });
+    expect(manyRows.properties.header).toEqual({ type: "string" });
+    expect(manyRows.properties.summary).toEqual({ type: "string" });
   });
 });

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   extractBullets,
   reconstructWithBullets,
+  resolveBulletEmphasis,
   buildBulletUserPrompt,
   buildBulletResultSchema,
   BULLET_SYSTEM_PROMPT,
@@ -212,6 +213,85 @@ describe("reconstructWithBullets", () => {
     expect(validateStructure(TEX, tex).passed).toBe(true);
   });
 
+  it("falls back to the original bullet text when a rewrite overflows its line budget — the reported '1-2 extra words pushes the resume to a second page' bug", () => {
+    // The prompt only ASKS the model to stay within maxLines (a soft
+    // hint); this is the hard code-level cutoff that actually prevents a
+    // slightly-longer rewrite from silently growing the rendered PDF by a
+    // line, which is exactly what caused a real reported 2-page overflow.
+    const oneLineTex = `\\begin{itemize}
+\\item Supported Computer and Information Systems students with programming assignments daily now.
+\\end{itemize}
+`;
+    const bullets = extractBullets(oneLineTex);
+    expect(bullets[0].maxLines).toBe(1);
+
+    const tooLong = bullets[0].text + " Also handled several additional unrelated extra responsibilities beyond that.";
+    const rewrites = [{ id: 0, text: tooLong }];
+
+    const { tex, fallbackIds } = reconstructWithBullets(oneLineTex, bullets, rewrites);
+
+    expect(fallbackIds).toEqual([0]);
+    expect(tex).toContain(bullets[0].text); // original kept, overflowing rewrite discarded
+    expect(tex).not.toContain("unrelated extra responsibilities");
+  });
+
+  it("accepts a rewrite that's shorter than or equal to the original bullet's line budget, even if the exact character count differs", () => {
+    const bullets = extractBullets(TEX);
+    const rewrites = [
+      { id: 0, text: "Directed a 5-person engineering team on a \\$2M initiative." }, // similar length, safely within 1 line
+      { id: 1, text: "Cut latency 40\\% across multiple services." },
+    ];
+
+    const { tex, fallbackIds } = reconstructWithBullets(TEX, bullets, rewrites);
+
+    expect(fallbackIds).toEqual([]);
+    expect(tex).toContain("Directed a 5-person engineering team on a \\$2M initiative.");
+  });
+
+  it("does NOT itself enforce bold — an unbolded candidate is spliced in as-is, since resolveBulletEmphasis() is what handles bold before this function is called", () => {
+    // reconstructWithBullets() only checks LaTeX-safety (balance/orphan/
+    // control-char), never whether bold was preserved — see
+    // resolveBulletEmphasis() tests below for the actual bold guarantee.
+    // An earlier version of THIS function reverted the whole bullet to
+    // the stale original whenever bold was missing, which silently
+    // discarded a fresh, well-tailored rewrite just for lacking \textbf —
+    // that guarantee now lives upstream, where it can inject bold instead
+    // of throwing the rewrite away.
+    const texWithBold = `\\documentclass{article}
+\\begin{document}
+\\begin{itemize}
+\\item Supported \\textbf{Computer and Information Systems} students with programming.
+\\end{itemize}
+\\end{document}
+`;
+    const bullets = extractBullets(texWithBold);
+    const rewrites = [{ id: 0, text: "Tutored students in Python and data analysis techniques for coursework." }];
+
+    const { tex, fallbackIds } = reconstructWithBullets(texWithBold, bullets, rewrites);
+
+    expect(fallbackIds).toEqual([]);
+    expect(tex).toContain("Tutored students in Python and data analysis techniques for coursework.");
+    expect(validateStructure(texWithBold, tex).passed).toBe(true);
+  });
+
+  it("accepts a rewrite that keeps \\textbf on a DIFFERENT word than the original — moving emphasis is allowed, dropping it is not", () => {
+    const texWithBold = `\\documentclass{article}
+\\begin{document}
+\\begin{itemize}
+\\item Supported \\textbf{Computer and Information Systems} students with programming.
+\\end{itemize}
+\\end{document}
+`;
+    const bullets = extractBullets(texWithBold);
+    const rewrites = [{ id: 0, text: "Tutored students in \\textbf{Python and data analysis} techniques for coursework." }];
+
+    const { tex, fallbackIds } = reconstructWithBullets(texWithBold, bullets, rewrites);
+
+    expect(fallbackIds).toEqual([]);
+    expect(tex).toContain("\\textbf{Python and data analysis}");
+    expect(validateStructure(texWithBold, tex).passed).toBe(true);
+  });
+
   it("falls back to the original bullet text when a rewrite is missing or empty", () => {
     const bullets = extractBullets(TEX);
     const rewrites = [{ id: 1, text: "Cut latency 40\\% across multiple services." }]; // id 0 missing
@@ -257,15 +337,92 @@ describe("reconstructWithBullets", () => {
   });
 });
 
+describe("resolveBulletEmphasis", () => {
+  const bullets = [
+    { id: 0, text: "Supported \\textbf{Computer and Information Systems} students with programming.", startLine: 0, endLine: 1, prefix: "\\item" },
+    { id: 1, text: "Reduced latency by 40 percent across services.", startLine: 1, endLine: 2, prefix: "\\item" }, // no bold originally
+  ];
+
+  it("wraps the exact 'emphasis' phrase in \\textbf when it's a real substring of 'text'", () => {
+    const candidates = [
+      { id: 0, text: "Tutored students in Python and data analysis for coursework.", emphasis: "Python and data analysis" },
+      { id: 1, text: "Cut latency 40 percent across services.", emphasis: "" },
+    ];
+    const resolved = resolveBulletEmphasis(bullets, candidates);
+    expect(resolved.find((r) => r.id === 0).text).toBe(
+      "Tutored students in \\textbf{Python and data analysis} for coursework.",
+    );
+    // Bullet 1 never had bold, so no emphasis should be injected even
+    // though its candidate is otherwise unrelated.
+    expect(resolved.find((r) => r.id === 1).text).toBe("Cut latency 40 percent across services.");
+  });
+
+  it("falls back to bolding the first few words — WITHOUT discarding the fresh rewrite — when 'emphasis' doesn't match a real substring", () => {
+    // This is the actual bug: an earlier version reverted the ENTIRE
+    // bullet to the stale original in this situation, discarding the
+    // requested reframing just because emphasis placement failed.
+    const candidates = [
+      { id: 0, text: "Tutored students in Python and data analysis for coursework.", emphasis: "python analysis skills" }, // not a real substring
+    ];
+    const resolved = resolveBulletEmphasis(bullets, candidates);
+    const text = resolved.find((r) => r.id === 0).text;
+    expect(text).toMatch(/^\\textbf\{Tutored students in\}/);
+    expect(text).toContain("Python and data analysis for coursework.");
+  });
+
+  it("falls back to bolding the first few words when 'emphasis' is empty but the original bullet had bold", () => {
+    const candidates = [{ id: 0, text: "Tutored students in Python and data analysis for coursework.", emphasis: "" }];
+    const resolved = resolveBulletEmphasis(bullets, candidates);
+    expect(resolved.find((r) => r.id === 0).text).toMatch(/^\\textbf\{/);
+  });
+
+  it("leaves text untouched when the original bullet had no bold, regardless of 'emphasis'", () => {
+    const candidates = [{ id: 1, text: "Cut latency 40 percent across services.", emphasis: "40 percent" }];
+    const resolved = resolveBulletEmphasis(bullets, candidates);
+    expect(resolved.find((r) => r.id === 1).text).toBe("Cut latency 40 percent across services.");
+  });
+
+  it("leaves text untouched when the model already included its own \\textbf", () => {
+    const candidates = [
+      { id: 0, text: "Tutored students in \\textbf{Python} for coursework.", emphasis: "irrelevant, already bolded" },
+    ];
+    const resolved = resolveBulletEmphasis(bullets, candidates);
+    expect(resolved.find((r) => r.id === 0).text).toBe("Tutored students in \\textbf{Python} for coursework.");
+  });
+
+  it("full pipeline: an emphasis-mismatch candidate still round-trips through reconstructWithBullets with valid, balanced bold and passes validateStructure", () => {
+    const texWithBold = `\\documentclass{article}
+\\begin{document}
+\\begin{itemize}
+\\item Supported \\textbf{Computer and Information Systems} students with programming.
+\\end{itemize}
+\\end{document}
+`;
+    const extracted = extractBullets(texWithBold);
+    const candidates = [{ id: 0, text: "Tutored students in Python and data analysis for coursework.", emphasis: "" }];
+    const resolved = resolveBulletEmphasis(extracted, candidates);
+    const { tex, fallbackIds } = reconstructWithBullets(texWithBold, extracted, resolved);
+
+    expect(fallbackIds).toEqual([]); // never reverted to stale original
+    expect(tex).toContain("Python and data analysis for coursework."); // fresh content survives
+    expect(tex).not.toContain("Computer and Information Systems"); // stale original genuinely replaced
+    expect(tex).toMatch(/\\textbf\{/); // still has SOME bold
+    expect(validateStructure(texWithBold, tex).passed).toBe(true);
+  });
+});
+
 describe("BULLET_SYSTEM_PROMPT", () => {
-  it("requires \\textbf emphasis to be kept, not just permitted, when the original bullet had it", () => {
-    // Regression guard: an earlier wording ("if you're not confident,
-    // leave it as plain wording") gave the model an easy, always-safe way
-    // to just drop bold formatting entirely, which it did — the model
-    // has no way to fail this specific instruction wrong by omission, so
-    // this only checks the instruction still reads as a requirement, not
-    // that a future wording tweak preserves this exact phrase.
-    expect(BULLET_SYSTEM_PROMPT).toMatch(/MUST also contain exactly one/i);
+  it("asks for a separate 'emphasis' field naming the exact bold phrase, rather than trusting the model to write \\textbf markup inline", () => {
+    // Regression guard: two earlier approaches both failed in practice —
+    // "if you're not confident, leave it as plain wording" gave the model
+    // an easy, always-safe way to drop bold entirely, and later requiring
+    // inline "\textbf{...}" markup still got dropped often enough that a
+    // fresh, well-tailored rewrite kept getting discarded just to
+    // guarantee bold survived. Separating "what to bold" (a plain-text
+    // field the model fills in) from "how to bold it" (LaTeX markup,
+    // which the caller adds in code) sidesteps both failure modes.
+    expect(BULLET_SYSTEM_PROMPT).toMatch(/"emphasis"/);
+    expect(BULLET_SYSTEM_PROMPT).toMatch(/copied VERBATIM/i);
     expect(BULLET_SYSTEM_PROMPT).not.toMatch(/if you're not confident/i);
   });
 
@@ -273,6 +430,17 @@ describe("BULLET_SYSTEM_PROMPT", () => {
     expect(BULLET_SYSTEM_PROMPT).toMatch(/Teaching Assistant/);
     expect(BULLET_SYSTEM_PROMPT).toMatch(/Open-Source Contributor|Open Source Contributor/);
     expect(BULLET_SYSTEM_PROMPT).toMatch(/you may substitute a DIFFERENT specific/i);
+  });
+
+  it("explicitly forbids swapping a generic role's CORE ACTIVITY (e.g. teaching turning into hands-on engineering) even while the subject may change", () => {
+    // Regression guard: an earlier wording only said the "task" could be
+    // substituted alongside the subject, which let the model turn a
+    // Teaching Assistant bullet about supporting students into one about
+    // the candidate personally debugging application code — technically
+    // job-relevant, but no longer describing teaching at all.
+    expect(BULLET_SYSTEM_PROMPT).toMatch(/CORE ACTIVITY/);
+    expect(BULLET_SYSTEM_PROMPT).toMatch(/BAD \(activity silently changed/i);
+    expect(BULLET_SYSTEM_PROMPT).toMatch(/Debugged and fixed application issues/);
   });
 
   it("discourages defaulting to a barely-reworded, near-identical rewrite across different job descriptions", () => {
@@ -299,15 +467,21 @@ describe("buildBulletUserPrompt", () => {
 });
 
 describe("buildBulletResultSchema", () => {
-  it("pins the bullets array to exactly the given count via minItems/maxItems", () => {
-    // Regression case: an unconstrained array schema lets the model's
-    // response omit or duplicate ids despite the prompt's "cover every id
-    // given" instruction — schema-constrained decoding only enforces each
-    // ITEM's shape, never the array's length, so a short response still
-    // validated fine and only got caught after the fact, forcing an
-    // unnecessary (and riskier) fall back to the full-document pass.
-    const schema = buildBulletResultSchema(7);
-    expect(schema.properties.bullets.minItems).toBe(7);
-    expect(schema.properties.bullets.maxItems).toBe(7);
+  it("never sets maxItems, and minItems is only ever 0 or 1 — Anthropic's structured-output schema rejects anything else with a 400", () => {
+    // Regression case: an earlier version pinned minItems/maxItems to the
+    // EXACT bullet count, intending to force the decoder to return the
+    // right number of bullets. Anthropic's structured-output schema
+    // subset doesn't support maxItems at all, and only supports minItems
+    // of 0 or 1 — for any resume with more than one bullet, that schema
+    // was invalid, and EVERY rewriteBullets call was silently rejected
+    // with a 400 error, falling back to the full-document pass for the
+    // entire resume on every single request.
+    const manyBullets = buildBulletResultSchema(7);
+    expect(manyBullets.properties.bullets.minItems).toBe(1);
+    expect(manyBullets.properties.bullets.maxItems).toBeUndefined();
+
+    const noBullets = buildBulletResultSchema(0);
+    expect(noBullets.properties.bullets.minItems).toBe(0);
+    expect(noBullets.properties.bullets.maxItems).toBeUndefined();
   });
 });

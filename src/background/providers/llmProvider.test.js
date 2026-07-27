@@ -213,8 +213,16 @@ describe("runTailorPipeline", () => {
       expect(result.tex).not.toContain("\\textbf{scalable production systems.");
     });
 
-    it("falls back to the document pass handling bullets itself when rewriteBullets returns a mismatched count", async () => {
-      const rewriteBullets = vi.fn().mockResolvedValue({ bullets: [], explanation: "" }); // wrong count (expected 1)
+    it("reconciles by id instead of discarding the whole batch when rewriteBullets returns a mismatched count — a missing id just keeps that bullet's own original text", async () => {
+      // Regression test: an earlier version treated ANY count mismatch as
+      // a hard failure and threw the whole response away, falling back to
+      // the full-document pass for the ENTIRE resume. That was overly
+      // broad — resolveBulletEmphasis()/reconstructWithBullets() already
+      // reconcile missing/extra ids gracefully per-bullet, so a mismatched
+      // count should degrade to "this one bullet keeps its original text,"
+      // not "abandon this pass and re-run everything through the weaker
+      // fallback pass."
+      const rewriteBullets = vi.fn().mockResolvedValue({ bullets: [], explanation: "" }); // wrong count (expected 1, got 0)
       const tailorResume = vi.fn().mockResolvedValue({
         tex: BASE_TEX.replace("Built things.", "Built and shipped production systems."),
         explanation: "Reworded bullet.",
@@ -224,11 +232,12 @@ describe("runTailorPipeline", () => {
       const result = await runTailorPipeline(provider, baseParams);
 
       expect(rewriteBullets).toHaveBeenCalledTimes(1);
-      const documentCallArgs = tailorResume.mock.calls[0][0];
-      // Falls all the way back: document pass gets the ORIGINAL tex and no
-      // "already tailored" note, exactly as if rewriteBullets didn't exist.
-      expect(documentCallArgs.currentTex).toBe(BASE_TEX);
-      expect(documentCallArgs.instruction).toBeNull();
+      // Bullet pass still reports handled: true (id 0 fell back to its own
+      // original text) and, with no fields to tailor either, the
+      // full-document pass is skipped entirely rather than re-doing
+      // everything through it.
+      expect(tailorResume).not.toHaveBeenCalled();
+      expect(result.tex).toBe(BASE_TEX);
       expect(result.validation.passed).toBe(true);
     });
 

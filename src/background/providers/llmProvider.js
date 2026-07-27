@@ -41,7 +41,7 @@
 
 import { validateStructure, buildCorrectiveInstruction, advisoryFactCheck } from "./structuralValidator.js";
 import { removeOrphanedClosingBraces } from "./grammarValidator.js";
-import { extractBullets, reconstructWithBullets } from "./bulletExtractor.js";
+import { extractBullets, reconstructWithBullets, resolveBulletEmphasis } from "./bulletExtractor.js";
 import {
   extractHeaderLine,
   extractSkillRows,
@@ -171,15 +171,28 @@ async function runBulletPass(provider, { apiKey, model, currentTex, jobDescripti
     console.log("[resume-tailor] runBulletPass: calling provider", { bulletCount: bullets.length });
     const response = await provider.rewriteBullets({ apiKey, model, bullets, jobDescriptionText });
 
-    if (!Array.isArray(response?.bullets) || response.bullets.length !== bullets.length) {
-      console.error("[resume-tailor] runBulletPass: bullet count mismatch, falling back to full-document pass", {
-        expected: bullets.length,
-        received: response?.bullets?.length,
+    if (!Array.isArray(response?.bullets)) {
+      console.error("[resume-tailor] runBulletPass: response.bullets wasn't an array, falling back to full-document pass", {
+        received: response?.bullets,
       });
       return { tex: currentTex, explanation: "", handled: false, hadContent: true, finalBullets: [] };
     }
+    if (response.bullets.length !== bullets.length) {
+      // Not a hard failure: reconstructWithBullets() looks up each
+      // ORIGINAL bullet's rewrite by id, so a response that's short a few
+      // ids (or has extras) reconciles gracefully — any bullet with no
+      // matching id in the response just keeps its own original text,
+      // rather than discarding this whole (likely still mostly-correct)
+      // response and falling back to the full-document pass for every
+      // bullet in the resume.
+      console.log("[resume-tailor] runBulletPass: bullet count mismatch, reconciling by id instead of rejecting outright", {
+        expected: bullets.length,
+        received: response.bullets.length,
+      });
+    }
 
-    const { tex, fallbackIds, finalBullets } = reconstructWithBullets(currentTex, bullets, response.bullets);
+    const resolvedRewrites = resolveBulletEmphasis(bullets, response.bullets);
+    const { tex, fallbackIds, finalBullets } = reconstructWithBullets(currentTex, bullets, resolvedRewrites);
     if (fallbackIds.length) {
       console.log("[resume-tailor] runBulletPass: kept original text for unsafe rewrites", { fallbackIds });
     }
@@ -270,12 +283,20 @@ async function runFieldsPass(provider, { apiKey, model, currentTex, jobDescripti
     console.log("[resume-tailor] runFieldsPass: calling provider", contentFlags);
     const response = await provider.rewriteFields({ apiKey, model, header, skillRows, summary, jobDescriptionText });
 
-    if (hadSkillRows && (!Array.isArray(response?.skillRows) || response.skillRows.length !== skillRows.length)) {
-      console.error("[resume-tailor] runFieldsPass: skill row count mismatch, falling back to full-document pass", {
-        expected: skillRows.length,
-        received: response?.skillRows?.length,
+    if (hadSkillRows && !Array.isArray(response?.skillRows)) {
+      console.error("[resume-tailor] runFieldsPass: response.skillRows wasn't an array, falling back to full-document pass", {
+        received: response?.skillRows,
       });
       return { tex: currentTex, explanation: "", handled: false, ...contentFlags, ...empty };
+    }
+    if (hadSkillRows && response.skillRows.length !== skillRows.length) {
+      // Reconciled by id below (skillRowsById.get(row.id)) same as
+      // runBulletPass — a missing id just keeps that row's original text
+      // instead of discarding the whole response.
+      console.log("[resume-tailor] runFieldsPass: skill row count mismatch, reconciling by id instead of rejecting outright", {
+        expected: skillRows.length,
+        received: response.skillRows.length,
+      });
     }
 
     const headerResolved = header ? resolveHeaderText(header, response?.header) : null;

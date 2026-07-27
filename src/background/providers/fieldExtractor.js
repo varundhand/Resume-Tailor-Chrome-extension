@@ -535,13 +535,17 @@ Rewrite per the system rules and return the JSON object described.`;
 
 /**
  * JSON schema builder shared by both providers' structured-output
- * configuration. `minItems`/`maxItems` on `skillRows` are pinned to the
- * EXACT row count sent in this request — see bulletExtractor.js's
- * buildBulletResultSchema() for why an unconstrained array schema doesn't
- * actually guarantee the response covers every row: this is precisely
- * what was forcing a "skill row count mismatch" fallback to the
- * full-document pass (and that pass's own, larger transcription risk)
- * more often than necessary.
+ * configuration.
+ *
+ * `minItems: 1` when there's at least one row — see bulletExtractor.js's
+ * buildBulletResultSchema() for the full explanation: Anthropic's
+ * structured-output schema subset doesn't support `maxItems` at all, and
+ * only supports `minItems` of 0 or 1 — an earlier version pinning both to
+ * the exact row count made EVERY `rewriteFields` call with more than one
+ * skill row get rejected outright with a 400 error, silently forcing a
+ * fall back to the full-document pass every time. Count mismatches are
+ * now handled by graceful per-id reconciliation in runFieldsPass instead
+ * (a missing row id falls back to that ONE row's original text).
  *
  * @param {number} skillRowCount
  * @returns {Object}
@@ -553,8 +557,7 @@ export function buildFieldsResultSchema(skillRowCount) {
       header: { type: "string" },
       skillRows: {
         type: "array",
-        minItems: skillRowCount,
-        maxItems: skillRowCount,
+        minItems: skillRowCount > 0 ? 1 : 0,
         items: {
           type: "object",
           properties: {
